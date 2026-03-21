@@ -251,31 +251,64 @@ def cmd_search(args: argparse.Namespace) -> None:
         print(" ".join(str(x) for x in out))
 
 
-def cmd_examples(args: argparse.Namespace) -> None:
-    """Запускает 5 примеров с одними и теми же word1, word2, word3 (леммы)."""
-    inv = load_inverted_index(args.index)
-    universe = all_doc_ids(inv)
-    w1, w2, w3 = args.w1.lower(), args.w2.lower(), args.w3.lower()
+def run_examples(
+    inv: dict[str, set[int]],
+    universe: set[int],
+    w1: str,
+    w2: str,
+    w3: str,
+    include_russian: bool,
+) -> str:
+    """Текст отчёта: примеры с символами &|! и опционально с И/ИЛИ/НЕ."""
+    lines: list[str] = []
+    lines.append(f"Термины (леммы): word1={w1!r}, word2={w2!r}, word3={w3!r}\n")
 
-    examples = [
+    examples: list[tuple[str, str]] = [
         (f"{w1} & {w2} & {w3}", "word1 & word2 & word3"),
         (f"{w1} & {w2} & !{w3}", "word1 & word2 & !word3"),
         (f"{w1} & {w2} | {w3}", "word1 & word2 | word3"),
         (f"{w1} & !{w2} | !{w3}", "word1 & !word2 | !word3"),
         (f"{w1} | {w2} | {w3}", "word1 | word2 | word3"),
     ]
+    if include_russian:
+        examples += [
+            (f"{w1} И {w2} И {w3}", "word1 И word2 И word3"),
+            (f"{w1} И {w2} И !{w3}", "word1 И word2 И !word3"),
+            (f"{w1} И {w2} ИЛИ {w3}", "word1 И word2 ИЛИ word3"),
+            (f"{w1} И !{w2} ИЛИ !{w3}", "word1 И !word2 ИЛИ !word3"),
+            (f"{w1} ИЛИ {w2} ИЛИ {w3}", "word1 ИЛИ word2 ИЛИ word3"),
+        ]
 
-    print(f"Термины: word1={w1!r}, word2={w2!r}, word3={w3!r}\n")
     for expr, label in examples:
+        lines.append(f"### [{label}]\n")
+        lines.append(f"- Запрос: `{expr}`\n")
         try:
             r = search_boolean(expr, inv, universe)
             ids = sorted(r)
-            print(f"[{label}]")
-            print(f"  Запрос: {expr}")
-            print(f"  Документы ({len(ids)}): {' '.join(map(str, ids)) if ids else '(пусто)'}")
-            print()
+            lines.append(f"- Найдено документов: **{len(ids)}**\n")
+            preview = " ".join(map(str, ids[:200]))
+            if len(ids) > 200:
+                preview += f" … (ещё {len(ids) - 200})"
+            lines.append(f"- id: {preview if ids else '(пусто)'}\n\n")
         except Exception as e:
-            print(f"[{label}] Ошибка: {e}\n")
+            lines.append(f"- Ошибка: {e}\n\n")
+
+    return "".join(lines)
+
+
+def cmd_examples(args: argparse.Namespace) -> None:
+    """Примеры из задания: одни и те же word1, word2, word3."""
+    inv = load_inverted_index(args.index)
+    universe = all_doc_ids(inv)
+    w1, w2, w3 = args.w1.lower(), args.w2.lower(), args.w3.lower()
+
+    text = run_examples(inv, universe, w1, w2, w3, include_russian=args.with_russian)
+    print(text)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as f:
+            f.write("# Результаты булева поиска (примеры из задания)\n\n")
+            f.write(text)
+        print(f"Сохранено: {args.output}")
 
 
 def main() -> None:
@@ -297,11 +330,22 @@ def main() -> None:
     ps.add_argument("--ids-only", action="store_true", help="Только id через пробел")
     ps.set_defaults(func=cmd_search)
 
-    pe = sub.add_parser("examples", help="5 примеров запросов с одними word1,word2,word3")
+    pe = sub.add_parser("examples", help="Примеры из задания (&|! и опционально И/ИЛИ/НЕ)")
     pe.add_argument("--index", default="Task3/inverted_index.txt", help="Файл индекса")
     pe.add_argument("--w1", default="книга", help="лемма word1")
     pe.add_argument("--w2", default="человек", help="лемма word2")
     pe.add_argument("--w3", default="время", help="лемма word3")
+    pe.add_argument(
+        "--with-russian",
+        action="store_true",
+        help="Дополнительно вывести те же 5 примеров с операторами И, ИЛИ, НЕ",
+    )
+    pe.add_argument(
+        "--output",
+        "-o",
+        default="",
+        help="Сохранить результаты в Markdown-файл (например Task3/examples_results.md)",
+    )
     pe.set_defaults(func=cmd_examples)
 
     args = p.parse_args()

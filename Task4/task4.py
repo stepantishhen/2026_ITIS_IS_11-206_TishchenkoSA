@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Задание №4: TF, IDF, TF-IDF по коллекции лемм (Task2/processed_pages).
+Задание №4: прямоугольные матрицы TF и TF-IDF по коллекции лемм (Task2/processed_pages).
 
-TF: доля термина в документе — count(t,d) / |d|, где |d| — число токенов в документе.
-IDF: log10(N / df(t)), N — число документов, df(t) — в скольких документах встречается термин.
-TF-IDF(t,d) = TF(t,d) * IDF(t).
+Сохраняются только CSV-матрицы: строки = термины, столбцы = doc_id.
+Внутренние функции load_corpus / compute_* используются также в Task5.
 """
 
 from __future__ import annotations
@@ -15,8 +14,6 @@ import math
 import os
 import sys
 from collections import Counter, defaultdict
-from typing import Any
-
 
 DECIMALS = 6
 
@@ -88,147 +85,74 @@ def compute_tfidf(
     return out
 
 
-def write_tf_csv(path: str, tf: dict[tuple[int, str], float]) -> None:
-    rows = sorted(tf.keys(), key=lambda x: (x[0], x[1]))
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f, delimiter="\t")
-        w.writerow(["doc_id", "term", "tf"])
-        for (doc_id, term) in rows:
-            w.writerow([doc_id, term, f"{round_val(tf[(doc_id, term)]):.{DECIMALS}f}"])
+def pick_doc_ids_for_matrix(all_doc_ids: list[int], max_docs: int) -> list[int]:
+    return sorted(all_doc_ids)[:max_docs]
 
 
-def write_idf_csv(path: str, idf: dict[str, float], df: dict[str, int]) -> None:
-    terms = sorted(idf.keys())
+def pick_terms_for_matrix(
+    tf: dict[tuple[int, str], float],
+    doc_ids: set[int],
+    max_terms: int,
+) -> list[str]:
+    """Термины с наибольшей суммой TF по выбранным документам (плотнее матрица)."""
+    agg: dict[str, float] = defaultdict(float)
+    for (d, t), v in tf.items():
+        if d in doc_ids:
+            agg[t] += v
+    ordered = sorted(agg.keys(), key=lambda x: (-agg[x], x))
+    return ordered[:max_terms]
+
+
+def write_matrix_csv(
+    path: str,
+    values: dict[tuple[int, str], float],
+    doc_ids: list[int],
+    terms: list[str],
+    empty: str = "0",
+) -> None:
+    """
+    Прямоугольная таблица CSV: первая колонка — term, далее по одному столбцу на документ.
+    Нет пары (doc, term) — 0 или empty.
+    """
     with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f, delimiter="\t")
-        w.writerow(["term", "df", "idf"])
+        w = csv.writer(f)
+        w.writerow(["term"] + [str(d) for d in doc_ids])
         for term in terms:
-            w.writerow([term, df[term], f"{round_val(idf[term]):.{DECIMALS}f}"])
-
-
-def write_tfidf_csv(
-    path: str,
-    tfidf: dict[tuple[int, str], float],
-    tf: dict[tuple[int, str], float],
-    idf: dict[str, float],
-) -> None:
-    keys = sorted(tfidf.keys(), key=lambda x: (x[0], -tfidf[x], x[1]))
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        w = csv.writer(f, delimiter="\t")
-        w.writerow(["doc_id", "term", "tf", "idf", "tfidf"])
-        for (doc_id, term) in keys:
-            tfv = tf.get((doc_id, term), 0.0)
-            idfv = idf.get(term, 0.0)
-            tfidfv = tfidf[(doc_id, term)]
-            w.writerow(
-                [
-                    doc_id,
-                    term,
-                    f"{round_val(tfv):.{DECIMALS}f}",
-                    f"{round_val(idfv):.{DECIMALS}f}",
-                    f"{round_val(tfidfv):.{DECIMALS}f}",
-                ]
-            )
-
-
-def md_table(headers: list[str], rows: list[list[Any]], col_widths: list[int] | None = None) -> str:
-    """Простая markdown-таблица."""
-    if not rows:
-        return "_нет данных_\n"
-    lines = []
-    lines.append("| " + " | ".join(str(h) for h in headers) + " |")
-    lines.append("| " + " | ".join("---" for _ in headers) + " |")
-    for row in rows:
-        lines.append("| " + " | ".join(str(c) for c in row) + " |")
-    return "\n".join(lines) + "\n"
-
-
-def write_preview_md(
-    path: str,
-    n_docs: int,
-    idf: dict[str, float],
-    df: dict[str, int],
-    tf: dict[tuple[int, str], float],
-    tfidf: dict[tuple[int, str], float],
-    preview_terms: int,
-    preview_docs: int,
-) -> None:
-    """Краткий отчёт с фрагментами таблиц для просмотра в Markdown."""
-    lines: list[str] = []
-    lines.append("# TF, IDF, TF-IDF — фрагменты таблиц\n")
-    lines.append(f"- Число документов **N = {n_docs}**.\n")
-    lines.append(f"- Округление: **{DECIMALS}** знаков после запятой.\n")
-    lines.append("\n## IDF (первые термины по алфавиту)\n\n")
-
-    idf_sorted = sorted(idf.items(), key=lambda x: x[0])[:preview_terms]
-    rows = [[t, df[t], f"{round_val(v):.{DECIMALS}f}"] for t, v in idf_sorted]
-    lines.append(md_table(["term", "df", "idf"], rows))
-
-    lines.append("\n## IDF (самые редкие термины — наибольший idf, затем по алфавиту)\n\n")
-    rare = sorted(idf.items(), key=lambda x: (-x[1], x[0]))[:preview_terms]
-    rows = [[t, df[t], f"{round_val(v):.{DECIMALS}f}"] for t, v in rare]
-    lines.append(md_table(["term", "df", "idf"], rows))
-
-    lines.append("\n## TF (пример: первые документы, до нескольких терминов)\n\n")
-    doc_ids = sorted(set(d for d, _ in tf.keys()))[:preview_docs]
-    for did in doc_ids:
-        pairs = sorted([(t, tf[(did, t)]) for (d, t) in tf if d == did], key=lambda x: -x[1])[
-            :preview_terms
-        ]
-        if not pairs:
-            continue
-        lines.append(f"### Документ `{did}.txt`\n\n")
-        rows = [[t, f"{round_val(v):.{DECIMALS}f}"] for t, v in pairs]
-        lines.append(md_table(["term", "tf"], rows))
-        lines.append("\n")
-
-    lines.append("## TF-IDF (топ терминов по весу в выбранных документах)\n\n")
-    for did in doc_ids:
-        pairs = [
-            (t, tfidf[(did, t)])
-            for (d, t) in tfidf
-            if d == did
-        ]
-        pairs.sort(key=lambda x: -x[1])
-        pairs = pairs[:preview_terms]
-        if not pairs:
-            continue
-        rows = []
-        for t, val in pairs:
-            idfv = idf.get(t, 0.0)
-            tfv = tf.get((did, t), 0.0)
-            rows.append(
-                [
-                    t,
-                    f"{round_val(tfv):.{DECIMALS}f}",
-                    f"{round_val(idfv):.{DECIMALS}f}",
-                    f"{round_val(val):.{DECIMALS}f}",
-                ]
-            )
-        lines.append(f"### Документ `{did}.txt`\n\n")
-        lines.append(md_table(["term", "tf", "idf", "tfidf"], rows))
-        lines.append("\n")
-
-    lines.append(
-        "\nПолные таблицы сохранены в TSV (разделитель табуляция): "
-        "`tf.tsv`, `idf.tsv`, `tfidf.tsv`.\n"
-    )
-
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("".join(lines))
+            row = [term]
+            for d in doc_ids:
+                v = values.get((d, term), 0.0)
+                if v == 0.0 and (d, term) not in values:
+                    row.append(empty)
+                else:
+                    row.append(f"{round_val(v):.{DECIMALS}f}")
+            w.writerow(row)
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="TF, IDF, TF-IDF по коллекции лемм")
+    p = argparse.ArgumentParser(description="Матрицы TF и TF-IDF (CSV) по коллекции лемм")
     p.add_argument("--input", default="Task2/processed_pages", help="Папка с N.txt (леммы)")
     p.add_argument(
         "--output-dir",
         default="Task4/tables",
-        help="Каталог для TSV и preview.md",
+        help="Каталог для tf_matrix.csv и tfidf_matrix.csv",
     )
-    p.add_argument("--preview-terms", type=int, default=15, help="Строк в превью на блок")
-    p.add_argument("--preview-docs", type=int, default=3, help="Сколько документов показать в превью TF/TF-IDF")
+    p.add_argument(
+        "--matrix-docs",
+        type=int,
+        default=15,
+        help="Сколько первых по номеру документов в матрицах (0 = не строить)",
+    )
+    p.add_argument(
+        "--matrix-terms",
+        type=int,
+        default=20,
+        help="Сколько терминов (с наибольшей суммой TF в выбранных документах)",
+    )
     args = p.parse_args()
+
+    if args.matrix_docs <= 0 or args.matrix_terms <= 0:
+        print("Укажите --matrix-docs и --matrix-terms больше 0.", file=sys.stderr)
+        sys.exit(1)
 
     os.makedirs(args.output_dir, exist_ok=True)
 
@@ -243,33 +167,21 @@ def main() -> None:
     idf = compute_idf(n_docs, df)
     tfidf = compute_tfidf(tf, idf)
 
-    tf_path = os.path.join(args.output_dir, "tf.tsv")
-    idf_path = os.path.join(args.output_dir, "idf.tsv")
-    tfidf_path = os.path.join(args.output_dir, "tfidf.tsv")
-    preview_path = os.path.join(args.output_dir, "preview.md")
+    all_ids = sorted({d for d, _ in tf.keys()})
+    m_docs = pick_doc_ids_for_matrix(all_ids, args.matrix_docs)
+    dset = set(m_docs)
+    m_terms = pick_terms_for_matrix(tf, dset, args.matrix_terms)
 
-    write_tf_csv(tf_path, tf)
-    write_idf_csv(idf_path, idf, df)
-    write_tfidf_csv(tfidf_path, tfidf, tf, idf)
-    write_preview_md(
-        preview_path,
-        n_docs,
-        idf,
-        df,
-        tf,
-        tfidf,
-        preview_terms=args.preview_terms,
-        preview_docs=args.preview_docs,
-    )
+    tf_mat_path = os.path.join(args.output_dir, "tf_matrix.csv")
+    tfidf_mat_path = os.path.join(args.output_dir, "tfidf_matrix.csv")
+    write_matrix_csv(tf_mat_path, tf, m_docs, m_terms)
+    write_matrix_csv(tfidf_mat_path, tfidf, m_docs, m_terms)
 
-    print(f"Документов: {n_docs}")
-    print(f"Уникальных терминов (с df): {len(idf)}")
-    print(f"Ненулевых пар (doc, term) для TF/TF-IDF: {len(tf)}")
-    print(f"Сохранено:")
-    print(f"  {tf_path}")
-    print(f"  {idf_path}")
-    print(f"  {tfidf_path}")
-    print(f"  {preview_path}")
+    print(f"Документов в коллекции: {n_docs}")
+    print(f"Матрица: документов × терминов = {len(m_docs)} × {len(m_terms)}")
+    print("Сохранено:")
+    print(f"  {tf_mat_path}")
+    print(f"  {tfidf_mat_path}")
 
 
 if __name__ == "__main__":
